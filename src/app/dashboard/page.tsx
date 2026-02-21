@@ -12,8 +12,9 @@ export default function DashboardPage() {
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
+    console.log("DashboardPage - user:", user)
     if (user) {
-      fetchData()
+      console.log("User Authenticated")
     }
   }, [user])
 

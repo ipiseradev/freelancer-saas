@@ -2,7 +2,8 @@
 
 import { createContext, useContext, useEffect, useState } from 'react'
 import { User } from '@/types'
-import { supabase, getCurrentUser } from '@/lib/supabase'
+import { supabase } from '@/lib/supabase'
+import { Session } from '@supabase/supabase-js'
 
 interface AuthContextType {
   user: User | null
@@ -17,18 +18,34 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<User | null>(null)
   const [loading, setLoading] = useState(true)
 
-  const refreshUser = async () => {
+  const refreshUser = async (session: Session | null = null) => {
     try {
-      const authUser = await getCurrentUser()
-      if (authUser) {
-        const { data: profile } = await supabase
-          .from('users')
-          .select('*')
-          .eq('id', authUser.id)
-          .single()
+      if (!session?.user) {
+        setUser(null)
+        return
+      }
+
+      const { data: profile } = await supabase
+        .from('users')
+        .select('*')
+        .eq('id', session.user.id)
+        .single()
+      
+      if (profile) {
         setUser(profile)
       } else {
-        setUser(null)
+        // Create user profile if it doesn't exist
+        const { data: newProfile } = await supabase
+          .from('users')
+          .upsert({
+            id: session.user.id,
+            email: session.user.email!,
+            name: session.user.user_metadata?.name || session.user.email?.split('@')[0],
+          })
+          .select()
+          .single()
+        
+        setUser(newProfile)
       }
     } catch (error) {
       console.error('Error fetching user:', error)
@@ -39,31 +56,28 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   useEffect(() => {
-    refreshUser()
+  // Get initial session
+  const getInitialSession = async () => {
+    const { data: { session } } = await supabase.auth.getSession()
+    await refreshUser(session)
+  }
 
-    const { data: { subscription } } = supabase.auth.onAuthStateChange(
-      async (event, session) => {
-        if (event === 'SIGNED_IN' && session?.user) {
-          // Create user profile if it doesn't exist
-          const { error } = await supabase
-            .from('users')
-            .upsert({
-              id: session.user.id,
-              email: session.user.email!,
-              name: session.user.user_metadata?.name || session.user.email?.split('@')[0],
-            })
-          
-          if (!error) {
-            await refreshUser()
-          }
-        } else if (event === 'SIGNED_OUT') {
-          setUser(null)
-        }
+  getInitialSession()
+
+  // Listen for auth changes
+  const { data: { subscription } } = supabase.auth.onAuthStateChange(
+    async (event, session) => {
+      console.log('Auth state changed:', event, session) // Debug
+      if (event === 'SIGNED_IN' && session) {
+        await refreshUser(session)
+      } else if (event === 'SIGNED_OUT') {
+        setUser(null)
       }
-    )
+    }
+  )
 
-    return () => subscription.unsubscribe()
-  }, [])
+  return () => subscription.unsubscribe()
+}, [])
 
   const handleSignOut = async () => {
     await supabase.auth.signOut()
@@ -71,7 +85,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   return (
-    <AuthContext.Provider value={{ user, loading, signOut: handleSignOut, refreshUser }}>
+    <AuthContext.Provider value={{ user, loading, signOut: handleSignOut, refreshUser: () => refreshUser() }}>
       {children}
     </AuthContext.Provider>
   )
